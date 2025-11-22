@@ -98,37 +98,42 @@ Check out a few resources that may come in handy when working with NestJS:
 
 ### Server Events
 
-| Event         | Direction     | Payload                                           | Description                                   |
-| ------------- | ------------- | ------------------------------------------------- | --------------------------------------------- |
-| `createRoom`  | client→server | `{ userId, maxPlayers, playWithBot? }`            | Creates a room and auto-joins the caller.     |
-| `roomCreated` | server→client | Full `Room` object                                | Emitted to everyone in the new room.          |
-| `joinRoom`    | client→server | `{ roomId, userId }`                              | Adds a player to a room.                      |
-| `roomUpdated` | server→client | Updated `Room` object                             | Broadcast after join/leave-like changes.      |
-| `startGame`   | client→server | `{ roomId, userId }` (owner only)                 | Locks the room, generates the secret number.  |
+> Rooms are created via REST: `POST /multiplayer-guess-number/create-room`. All subsequent communication happens over the socket.
+
+| Event       | Direction     | Payload                                           | Description                                   |
+| ----------- | ------------- | ------------------------------------------------- | --------------------------------------------- |
+| `joinRoom`  | client→server | `{ roomId, userId }`                              | Adds a player to a room.                      |
+| `roomUpdated` | server→client | Updated `Room` object                           | Broadcast after join/leave-like changes.      |
+| `startGame` | client→server | `{ roomId, userId }` (owner only)                 | Locks the room, generates the secret number.  |
 | `gameStarted` | server→client | `{ roomId, state }` (`state` = `RoomGuessesPlay`) | Notifies players that guessing can begin.     |
-| `guess`       | client→server | `{ roomId, userId, guess }`                       | Sends one guess (enforced turn order).        |
-| `guessResult` | server→client | `{ roomId, userId, result, guess }`               | Broadcast after each guess (bot included).    |
-| `exception`   | server→client | `{ message, statusCode }`                         | Sent only to the client that caused an error. |
+| `guess`     | client→server | `{ roomId, userId, guess }`                       | Sends one guess (enforced turn order).        |
+| `guessResult` | server→client | `{ roomId, userId, result, guess }`             | Broadcast after each guess (bot included).    |
+| `roomError` | server→client | `{ message, type, context }`                      | Structured error for the client that failed.  |
+| `exception` | server→client | `{ message, statusCode }`                         | Fallback Nest/WsException payload.            |
 
 ### Typical Flow (two human players + optional bot)
 
-1. **Player A** emits `createRoom` → receives `roomCreated` with `roomId`.
-2. **Player A** keeps the socket open (already joined automatically).
+1. **Player A** creates a room via REST: `POST /multiplayer-guess-number/create-room` and receives the `roomId`.
+2. **Player A** keeps a Socket.IO connection open and immediately emits `joinRoom`.
 3. **Player B** connects and emits `joinRoom` with the same `roomId`.
 4. The owner emits `startGame`.
-5. Players alternate sending `guess`. The server responds with:
-   - `result: "greater"` — secret number is higher.
-   - `result: "less"` — secret number is lower.
+5. Players alternately send `guess`. The server responds with:
+   - `result: "greater"` — the secret number is higher.
+   - `result: "less"` — the secret number is lower.
    - `result: "equal"` — winner detected, room marked `finished`.
 6. If the room was created with `playWithBot=true`, the bot acts as an extra player. After each human guess the server calls `botStep`, and the resulting `guessResult` is also broadcast to everyone.
 
 ### Listening for Errors
 
-Errors are not broadcast globally. Add a listener on each client to capture validation/logic failures:
+Errors are not broadcast globally. Add listeners on each client to capture validation/logic failures:
 
 ```ts
+socket.on('roomError', (error) => {
+  console.error('Room error', error.message, error.context);
+});
+
 socket.on('exception', (error) => {
-  console.error('Socket error', error.message);
+  console.error('Socket exception', error.message);
 });
 ```
 
@@ -142,11 +147,11 @@ You commonly see:
 
 1. New request → **Socket.IO**.
 2. URL `http://localhost:3000/multiplayer-guess-number`.
-3. Connect, then add events:
-   - `createRoom` with JSON body `{ "userId": "player-1", "maxPlayers": 4, "playWithBot": true }`.
-   - `joinRoom` for the second client.
+3. Before working in Socket.IO, create a room via REST: `POST /multiplayer-guess-number/create-room` and save the returned `roomId`.
+4. Connect, then emit:
+   - `joinRoom` for each player (owner first).
    - `startGame`, `guess`, etc.
-4. Enable **Listen** for `roomCreated`, `roomUpdated`, `gameStarted`, `guessResult`, and `exception` to observe server pushes.
+5. Enable **Listen** for `roomUpdated`, `gameStarted`, `guessResult`, `roomError`, and `exception` to observe server pushes.
 
 With this checklist you can reproduce the full multiplayer loop locally and share the exact steps with teammates or stakeholders.
 
